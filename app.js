@@ -6,6 +6,7 @@ import {
 } from './logic.js';
 import { CHEAT_SHEET } from './cheatsheet.js';
 import { WHY_NOT } from './whynot.js';
+import { enterScreen, fillBars, answered as playAnswered, countUp, confetti } from './motion.js';
 
 const KEY = 'snle.v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -69,13 +70,15 @@ const chip = (label, on, onclick) => h('button', { type: 'button', class: 'chip'
 const title = (text) => h('h1', {}, text);
 const sub = (text, cls = '') => h('p', { class: `sub ${cls}` }, text);
 const foot = (...children) => h('div', { class: 'end' }, ...children);
-const bar = (value) => h('div', { class: 'bar' }, h('span', { style: `width:${value}%` }));
+const bar = (value, from) => h('div', { class: 'bar' }, h('span', { style: `width:${value}%`, 'data-from': from == null ? null : `${from}%` }));
+const ring = (score) => h('div', { class: 'ring', style: `--p:${score}`, 'data-score': score, role: 'img', 'aria-label': `${score} percent` }, h('b', {}, `${score}%`));
+const dots = (step) => h('div', { class: 'dots', 'aria-label': `Step ${step + 1} of 3` }, [0, 1, 2].map((i) => h('span', { class: i === step ? 'on' : '' })));
 const link = (label, onclick) => h('button', { type: 'button', class: 'link', onclick }, label);
 const back = (label = 'Home', to = 'home') => h('div', { class: 'top' }, link(`‹ ${label}`, () => go(to)));
 const info = (...lines) => h('ul', { class: 'info' }, lines.map((line) => h('li', {}, line)));
 const meta = (q) => `${CATEGORIES[q.cat]} · ${LEVELS[q.level]}`;
 
-const DEPTH = { home: 0, practice: 2, practiceDone: 2, rename: 2 };
+const DEPTH = { home: 0, examStep: 0, goalStep: 0, practice: 2, practiceDone: 2, rename: 2 };
 const depthOf = (v) => (v.name === 'test' && (v.grid || v.answers) ? 2 : (DEPTH[v.name] ?? 1));
 // One depth per history step, so the phone's back button walks up one screen at a time.
 let trail = history.state?.trail ?? [0];
@@ -91,6 +94,20 @@ function show(next) {
   view = next;
   render();
   window.scrollTo(0, 0);
+  animate();
+}
+
+// Timed questions stay still so nothing distracts from the clock.
+function animate() {
+  if (view.name === 'test' && state.test?.phase === 'answer') return;
+  enterScreen(root, view.name === 'home' && !!state.name);
+  fillBars(root);
+  const ring = root.querySelector('.ring');
+  if (ring) countUp(ring);
+  if (view.celebrate) {
+    view.celebrate = false;
+    if (Number(ring?.dataset.score) >= PASS_TARGET) confetti();
+  }
 }
 
 function enter(next) {
@@ -147,6 +164,7 @@ function welcomeScreen() {
   const form = h(
     'form',
     { class: 'middle' },
+    !state.name && [dots(0), h('div', { class: 'hero', 'aria-hidden': 'true' }, '+')],
     h('h1', { class: 'center' }, state.name ? 'Change your name' : 'Welcome to SNLE Practice'),
     h('label', { for: 'name' }, 'What is your name?'),
     input,
@@ -157,11 +175,37 @@ function welcomeScreen() {
     e.preventDefault();
     const name = input.value.trim();
     if (!name) return input.focus();
+    const first = !state.name;
     state.name = name;
     save();
-    go('home');
+    go(first ? 'examStep' : 'home');
   });
   return [form];
+}
+
+function examStep() {
+  const date = h('input', { type: 'date', class: 'field', id: 'exam', value: state.plan.examDate, min: dayKey() });
+  date.addEventListener('change', () => {
+    state.plan.examDate = date.value;
+    save();
+  });
+  return [
+    dots(1),
+    title(`Hi, ${state.name}`),
+    h('label', { for: 'exam' }, 'When is your exam?'),
+    date,
+    foot(button('Continue', () => go('goalStep')), link('Skip for now', () => go('goalStep'))),
+  ];
+}
+
+function goalStep() {
+  return [
+    dots(2),
+    title('Daily goal'),
+    sub('How many questions a day?'),
+    h('div', { class: 'chips' }, [10, 20, 40].map((n) => chip(String(n), state.plan.goal === n, () => ((state.plan.goal = n), save(), render())))),
+    foot(button('Start studying', () => go('home'))),
+  ];
 }
 
 const answeredCount = () => QUESTIONS.filter((q) => state.history[q.id] !== undefined).length;
@@ -177,7 +221,7 @@ function studyCard() {
     'button',
     { type: 'button', class: 'card', onclick: () => go('plan') },
     h('b', {}, heading),
-    h('span', { class: 'sub' }, `Today ${today} of ${state.plan.goal} questions · ${run} day streak`),
+    h('span', { class: 'sub' }, `Today ${today} of ${state.plan.goal} questions · ${run ? '🔥 ' : ''}${run} day streak`),
     bar(Math.min(100, percent(today, state.plan.goal))),
   );
 }
@@ -329,6 +373,7 @@ function practiceScreen() {
     state.seen[q.id] = Date.now();
     save();
     render();
+    playAnswered(root);
   };
   const next = () => {
     if (last) return finishPractice();
@@ -338,7 +383,7 @@ function practiceScreen() {
   };
   return [
     h('div', { class: 'top' }, link('‹ Back', () => history.back()), h('span', {}, `Question ${index + 1} of ${items.length}`), saveStar(q.id)),
-    bar(percent(index + 1, items.length)),
+    bar(percent(index + 1, items.length), percent(index, items.length)),
     sub(meta(q)),
     h('p', { class: 'q' }, q.q),
     options(q, item.order, answered ? item.choice : undefined, answered ? null : answer, view.explain),
@@ -368,7 +413,7 @@ function finishPractice() {
   state.tests.push({ date: Date.now(), size: 'practice', score: percent(correct, items.length) });
   state.practice = null;
   save();
-  go('practiceDone', { correct, total: items.length });
+  go('practiceDone', { correct, total: items.length, celebrate: true });
 }
 
 function practiceDone() {
@@ -376,9 +421,10 @@ function practiceDone() {
   const wrong = total - correct;
   return [
     back(),
-    h('h1', { class: 'center' }, 'Practice done'),
-    h('p', { class: 'big' }, `${percent(correct, total)}%`),
+    h('h1', { class: 'center' }, percent(correct, total) >= PASS_TARGET ? 'Great work!' : 'Practice done'),
+    ring(percent(correct, total)),
     sub(`${correct} of ${total} correct`, 'center'),
+    (state.days[dayKey()] ?? 0) >= state.plan.goal && card(`🔥 ${streak(state.days, dayNumber())} day streak`, "You met today's goal."),
     wrong > 0 && card(`${wrong} to review`, 'They come back under Review tomorrow.'),
     foot(wrong > 0 && button('See Review', () => go('review')), button('Practice again', () => go('setup'), 'ghost')),
   ];
@@ -682,7 +728,7 @@ function submitPart() {
     t.breakEndsAt = now + TESTS[t.size].breakMinutes * 60000;
   }
   save();
-  go('test');
+  go('test', { celebrate: t.phase === 'done' });
 }
 
 function quitButton() {
@@ -775,7 +821,7 @@ function resultsScreen() {
   if (view.answers) return [h('div', { class: 'top' }, link('‹ Results', () => history.back())), title('Answers'), answerList(ids)];
   return [
     back(),
-    h('p', { class: 'big' }, `${score}%`),
+    ring(score),
     sub(`${correct} of ${total} correct · ${score >= PASS_TARGET ? 'At or above' : 'Below'} our ${PASS_TARGET}% practice target`, 'center'),
     sub('This is not the official score.', 'center'),
     h(
@@ -793,7 +839,7 @@ function resultsScreen() {
 const SCREENS = {
   home, setup: setupScreen, practice: practiceScreen, practiceDone, review: reviewListScreen,
   savedList: savedScreen, cheats: cheatsScreen, plan: planScreen, settings: settingsScreen,
-  progress: progressScreen, testSetup, test: testScreen, rename: welcomeScreen,
+  progress: progressScreen, testSetup, test: testScreen, rename: welcomeScreen, examStep, goalStep,
 };
 
 const answering = () => view.name === 'test' && state.test?.phase === 'answer' && !state.test.paused;
@@ -833,3 +879,4 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 view = history.state?.view ?? view;
 record('replaceState');
 render();
+animate();

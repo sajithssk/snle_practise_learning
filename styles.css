@@ -24,7 +24,7 @@ main {
 h1 { font-size: 1.5rem; }
 h2 { font-size: 0.9375rem; }
 button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; transition: transform 140ms var(--ease-out); }
-button:active:not(:disabled) { transform: scale(0.98); }
+button:active:not(:disabled) { transform: scale(0.97); }
 button:disabled { cursor: default; }
 button:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
 .sub { display: block; color: var(--mute); font-size: 0.875rem; }
@@ -90,3 +90,12 @@ textarea.field { padding: 10px 14px; resize: vertical; }
 .top h1 { color: var(--ink); }
 .pill { white-space: nowrap; }
 .sub { white-space: pre-line; }
+.hero { width: 76px; height: 76px; margin: 0 auto; border-radius: 22px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 2.5rem; font-weight: 700; }
+[data-theme="dark"] .hero { color: #06181b; }
+.dots[aria-label^="Step"] { justify-content: center; }
+.dots[aria-label^="Step"] span { flex: none; width: 8px; height: 8px; padding: 0; }
+.dots[aria-label^="Step"] span.on { width: 24px; }
+.ring { flex: none; width: 176px; height: 176px; margin: 8px auto; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--brand) calc(var(--p) * 1%), var(--line) 0); }
+.ring b { width: 148px; height: 148px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 2.5rem; font-variant-numeric: tabular-nums; }
+.confetti { position: fixed; top: -14px; z-index: 10; width: 7px; height: 12px; border-radius: 2px; pointer-events: none; }
+body { overflow-x: hidden; }
