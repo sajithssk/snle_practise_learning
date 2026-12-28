@@ -2,7 +2,9 @@ import { QUESTIONS } from './questions.js';
 import {
   CATEGORIES, LEVELS, TESTS, PASS_TARGET, sizeOf, shuffle, pick, filterQuestions,
   canBuild, buildParts, tally, mistakes, percent, clock,
+  LEARNED, dayKey, dayNumber, schedule, reviewGroups, streak, weakest, paceText,
 } from './logic.js';
+import { CHEAT_SHEET } from './cheatsheet.js';
 
 const KEY = 'snle.v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -14,11 +16,13 @@ let saveFailed = false;
 const state = load();
 let view = { name: 'home' };
 const setup = { categories: [], level: 'all', count: 10 };
-let practice = null;
 let lastTick = 0;
 
 function load() {
-  const empty = { name: '', history: {}, seen: {}, tests: [], test: null };
+  const empty = {
+    name: '', history: {}, seen: {}, tests: [], test: null, practice: null, review: null,
+    notes: {}, saved: {}, days: {}, plan: { examDate: '', goal: 20 }, theme: 'auto', textSize: 'normal',
+  };
   let raw = null;
   try {
     raw = localStorage.getItem(KEY);
@@ -26,6 +30,9 @@ function load() {
     // A redeploy may remove questions an unfinished test still points to.
     if (saved.test && !saved.test.parts.flat().every((id) => byId[id])) saved.test = null;
     if (saved.test?.phase === 'answer') saved.test.paused = true;
+    if (saved.practice && !saved.practice.items.every((item) => byId[item.id])) saved.practice = null;
+    // Mistakes made before reviews existed are due straight away.
+    saved.review ??= Object.fromEntries(mistakes(QUESTIONS, saved.history).map((q) => [q.id, { box: 0, due: dayNumber() }]));
     return saved;
   } catch {
     try {
@@ -33,7 +40,7 @@ function load() {
     } catch {
       saveFailed = true;
     }
-    return empty;
+    return { ...empty, review: {} };
   }
 }
 
@@ -62,16 +69,70 @@ const title = (text) => h('h1', {}, text);
 const sub = (text, cls = '') => h('p', { class: `sub ${cls}` }, text);
 const foot = (...children) => h('div', { class: 'end' }, ...children);
 const bar = (value) => h('div', { class: 'bar' }, h('span', { style: `width:${value}%` }));
-const back = (label = 'Home', to = 'home') => h('div', { class: 'top' }, h('button', { type: 'button', class: 'link', onclick: () => go(to) }, `‹ ${label}`));
+const link = (label, onclick) => h('button', { type: 'button', class: 'link', onclick }, label);
+const back = (label = 'Home', to = 'home') => h('div', { class: 'top' }, link(`‹ ${label}`, () => go(to)));
+const info = (...lines) => h('ul', { class: 'info' }, lines.map((line) => h('li', {}, line)));
 const meta = (q) => `${CATEGORIES[q.cat]} · ${LEVELS[q.level]}`;
 
-function go(name, props = {}) {
-  view = { name, ...props };
+const DEPTH = { home: 0, practice: 2, practiceDone: 2, rename: 2 };
+const depthOf = (v) => (v.name === 'test' && (v.grid || v.answers) ? 2 : (DEPTH[v.name] ?? 1));
+// One depth per history step, so the phone's back button walks up one screen at a time.
+let trail = history.state?.trail ?? [0];
+let pending = null;
+
+const record = (method) => history[method]({ view, trail: [...trail] }, '');
+
+function show(next) {
+  if (answering() && next.name !== 'test') {
+    state.test.paused = true;
+    save();
+  }
+  view = next;
   render();
   window.scrollTo(0, 0);
 }
 
+function enter(next) {
+  const depth = depthOf(next);
+  const deeper = depth > trail.at(-1);
+  if (deeper) trail.push(depth);
+  show(next);
+  record(deeper ? 'pushState' : 'replaceState');
+}
+
+function go(name, props = {}) {
+  const next = { name, ...props };
+  const depth = depthOf(next);
+  let steps = 0;
+  while (trail.length - steps > 1 && trail[trail.length - 1 - steps] > depth) steps++;
+  if (steps) {
+    trail = trail.slice(0, -steps);
+    pending = next;
+    return history.go(-steps);
+  }
+  enter(next);
+}
+
+window.addEventListener('popstate', (e) => {
+  if (pending) {
+    const next = pending;
+    pending = null;
+    return enter(next);
+  }
+  trail = e.state?.trail ?? [0];
+  show(e.state?.view ?? { name: 'home' });
+});
+
+function applyLook() {
+  const root = document.documentElement;
+  const dark = state.theme === 'dark' || (state.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  root.dataset.theme = dark ? 'dark' : 'light';
+  root.dataset.size = state.textSize;
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#0f1a1d' : '#f4f7f7';
+}
+
 function render() {
+  applyLook();
   const screen = state.name ? SCREENS[view.name]() : welcomeScreen();
   root.replaceChildren(...(saveFailed ? [h('p', { class: 'note', role: 'alert' }, 'Your progress could not be saved on this device.')] : []), ...screen.flat(Infinity).filter(Boolean));
 }
@@ -85,12 +146,12 @@ function welcomeScreen() {
   const form = h(
     'form',
     { class: 'middle' },
-    h('h1', { class: 'center' }, 'Welcome to SNLE Practice'),
+    h('h1', { class: 'center' }, state.name ? 'Change your name' : 'Welcome to SNLE Practice'),
     h('label', { for: 'name' }, 'What is your name?'),
     input,
     h('button', { type: 'submit', class: 'btn' }, 'Continue'),
   );
-  input.value = view.draft ?? '';
+  input.value = state.name;
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = input.value.trim();
@@ -102,22 +163,42 @@ function welcomeScreen() {
   return [form];
 }
 
-function changeName() {
-  view.draft = state.name;
-  state.name = '';
-  render();
+const answeredCount = () => QUESTIONS.filter((q) => state.history[q.id] !== undefined).length;
+const testRunning = () => state.test && state.test.phase !== 'done';
+const daysToExam = () => (state.plan.examDate ? dayNumber(state.plan.examDate) - dayNumber() : null);
+
+function studyCard() {
+  const left = daysToExam();
+  const today = state.days[dayKey()] ?? 0;
+  const run = streak(state.days, dayNumber());
+  const heading = left === null ? 'Set your exam date' : left > 0 ? `${left} ${left === 1 ? 'day' : 'days'} to your exam` : left === 0 ? 'Your exam is today' : 'Update your exam date';
+  return h(
+    'button',
+    { type: 'button', class: 'card', onclick: () => go('plan') },
+    h('b', {}, heading),
+    h('span', { class: 'sub' }, `Today ${today} of ${state.plan.goal} questions · ${run} day streak`),
+    bar(Math.min(100, percent(today, state.plan.goal))),
+  );
 }
 
 function home() {
-  const done = QUESTIONS.filter((q) => state.history[q.id] !== undefined).length;
-  const wrong = mistakes(QUESTIONS, state.history).length;
-  const running = state.test && state.test.phase !== 'done';
+  const groups = reviewGroups(QUESTIONS, state.review, dayNumber());
+  const saved = Object.keys(state.saved).filter((id) => byId[id]).length;
+  const tile = (heading, text, onclick, disabled) => card(heading, text, onclick, disabled);
   return [
-    h('div', {}, title(`Hi, ${state.name}`), sub('SNLE Practice · Saudi Nursing Licensure Exam'), h('button', { type: 'button', class: 'link', onclick: changeName }, 'Change name')),
+    h('div', { class: 'top' }, title(`Hi, ${state.name}`), h('button', { type: 'button', class: 'pill', onclick: () => go('settings') }, '⚙ Settings')),
+    studyCard(),
+    state.practice && h('button', { type: 'button', class: 'card current', onclick: () => go('practice') }, h('b', {}, 'Continue practice'), h('span', { class: 'sub' }, `Question ${state.practice.index + 1} of ${state.practice.items.length}`)),
     card('Practice', 'No time limit. See the answer after each question.', () => go('setup')),
-    card(running ? 'Continue timed test' : 'Timed test', running ? 'Your test is saved where you left it.' : state.test ? 'See your last results or start a new test.' : 'Works like the real exam.', openTest),
-    card('My mistakes', wrong ? `${wrong} to try again` : 'Nothing to try again yet', () => go('mistakes')),
-    card('My progress', `${done} of ${QUESTIONS.length} questions answered`, () => go('progress')),
+    card(testRunning() ? 'Continue timed test' : 'Timed test', testRunning() ? 'Your test is saved where you left it.' : state.test ? 'See your last results or start a new test.' : 'Works like the real exam.', openTest),
+    h(
+      'div',
+      { class: 'grid2' },
+      tile('Review', groups.due.length ? `${groups.due.length} due today` : 'Nothing due today', () => go('review')),
+      tile('Saved', `${saved} ${saved === 1 ? 'question' : 'questions'}`, () => go('savedList')),
+      tile('My progress', `${percent(answeredCount(), QUESTIONS.length)}% done`, () => go('progress')),
+      tile('Cheat sheet', testRunning() ? 'Closed during a test' : 'Values, antidotes', () => go('cheats'), testRunning()),
+    ),
     foot(
       h('p', { class: 'note' }, 'Tip: add this page to your Home Screen and open it from there, so your progress is kept.'),
       sub('Not affiliated with SCFHS or Prometric. Questions are not reviewed by a nurse.', 'fine center'),
@@ -140,6 +221,8 @@ function setupScreen() {
   return [
     back(),
     title('Practice'),
+    info('No time limit.', 'You see the answer and why after each question.', 'Wrong answers come back under Review.'),
+    weakButton(),
     h('h2', {}, 'Categories'),
     sub('Choose one or more.'),
     h(
@@ -160,8 +243,52 @@ function setupScreen() {
 }
 
 function startPractice(questions) {
-  practice = { items: shuffle(questions).map((q) => ({ q, order: shuffle([0, 1, 2, 3]), choice: null })), index: 0 };
+  const unfinished = state.practice?.items.some((item) => item.choice !== null);
+  if (unfinished && !window.confirm('Start a new round? Your unfinished practice will be replaced.')) return;
+  state.practice = { items: shuffle(questions).map((q) => ({ id: q.id, order: shuffle([0, 1, 2, 3]), choice: null })), index: 0 };
+  save();
   go('practice');
+}
+
+function weakButton() {
+  const weak = weakest(QUESTIONS, state.history);
+  if (!weak.length) return null;
+  const cats = weak.map((c) => c.cat);
+  return h(
+    'button',
+    { type: 'button', class: 'card', onclick: () => startPractice(pick(filterQuestions(QUESTIONS, cats, 'all'), 20, state.seen)) },
+    h('b', {}, 'Practise my weak areas'),
+    h('span', { class: 'sub' }, cats.map((cat) => CATEGORIES[cat]).join(' and ')),
+  );
+}
+
+// One place records an answer, for practice and timed tests alike.
+function recordAnswer(id, choice) {
+  state.history[id] = choice;
+  const entry = schedule(state.review[id], choice === byId[id].answer, dayNumber());
+  if (entry) state.review[id] = entry;
+  state.days[dayKey()] = (state.days[dayKey()] ?? 0) + 1;
+}
+
+function saveStar(id) {
+  const on = !!state.saved[id];
+  return h('button', { type: 'button', class: 'pill', 'aria-pressed': String(on), onclick: () => {
+    if (on) delete state.saved[id];
+    else state.saved[id] = true;
+    save();
+    render();
+  } }, on ? '★ Saved' : '☆ Save');
+}
+
+function noteField(id) {
+  const area = h('textarea', { class: 'field', id: `note-${id}`, maxlength: '500', rows: '3', placeholder: 'What should you remember next time?' });
+  area.value = state.notes[id] ?? '';
+  area.addEventListener('input', () => {
+    if (area.value.trim()) state.notes[id] = area.value;
+    else delete state.notes[id];
+    save();
+  });
+  return [h('label', { for: `note-${id}` }, 'My note'), area];
 }
 
 function options(q, order, choice, onpick) {
@@ -186,60 +313,166 @@ function options(q, order, choice, onpick) {
 }
 
 function practiceScreen() {
-  const { items, index } = practice;
+  if (!state.practice) return leave('home');
+  const { items, index } = state.practice;
   const item = items[index];
+  const q = byId[item.id];
   const answered = item.choice !== null;
   const last = index === items.length - 1;
   const answer = (choice) => {
     item.choice = choice;
-    state.history[item.q.id] = choice;
-    state.seen[item.q.id] = Date.now();
+    recordAnswer(q.id, choice);
+    state.seen[q.id] = Date.now();
     save();
     render();
   };
+  const next = () => {
+    if (last) return finishPractice();
+    state.practice.index += 1;
+    save();
+    go('practice');
+  };
   return [
-    h('div', { class: 'top' }, h('button', { type: 'button', class: 'link', onclick: () => go('home') }, '‹ End'), h('span', {}, `Question ${index + 1} of ${items.length}`)),
+    h('div', { class: 'top' }, link('‹ Back', () => history.back()), h('span', {}, `Question ${index + 1} of ${items.length}`), saveStar(q.id)),
     bar(percent(index + 1, items.length)),
-    sub(meta(item.q)),
-    h('p', { class: 'q' }, item.q.q),
-    options(item.q, item.order, answered ? item.choice : undefined, answered ? null : answer),
-    answered && h('div', { class: 'card', 'aria-live': 'polite' }, h('b', {}, 'Why'), h('span', { class: 'sub' }, item.q.why)),
-    answered
-      ? foot(button(last ? 'See my score' : 'Next question', () => (last ? finishPractice() : ((practice.index += 1), go('practice')))))
-      : foot(sub('Tap an answer', 'center')),
+    sub(meta(q)),
+    h('p', { class: 'q' }, q.q),
+    options(q, item.order, answered ? item.choice : undefined, answered ? null : answer),
+    answered && h('div', { class: 'card', 'aria-live': 'polite' }, h('b', {}, 'Why'), h('span', { class: 'sub' }, q.why)),
+    answered && (item.choice !== q.answer || state.notes[q.id]) && noteField(q.id),
+    answered ? foot(button(last ? 'See my score' : 'Next question', next)) : foot(sub('Tap an answer', 'center')),
   ];
+}
+
+// A screen whose data is gone (finished, reset or changed in another tab) falls back to another one.
+function leave(name) {
+  view = { name };
+  record('replaceState');
+  return SCREENS[name]();
 }
 
 function finishPractice() {
-  const { items } = practice;
-  const correct = items.filter((i) => i.choice === i.q.answer).length;
+  const { items } = state.practice;
+  const correct = items.filter((i) => i.choice === byId[i.id].answer).length;
   state.tests.push({ date: Date.now(), size: 'practice', score: percent(correct, items.length) });
+  state.practice = null;
   save();
-  go('practiceDone');
+  go('practiceDone', { correct, total: items.length });
 }
 
 function practiceDone() {
-  const { items } = practice;
-  const correct = items.filter((i) => i.choice === i.q.answer).length;
-  const wrong = items.length - correct;
+  const { correct, total } = view;
+  const wrong = total - correct;
   return [
     back(),
     h('h1', { class: 'center' }, 'Practice done'),
-    h('p', { class: 'big' }, `${percent(correct, items.length)}%`),
-    sub(`${correct} of ${items.length} correct`, 'center'),
-    wrong && card(`${wrong} to review`, 'They are saved in My mistakes.'),
-    foot(wrong && button('Review my mistakes', () => go('mistakes')), button('Practice again', () => go('setup'), 'ghost')),
+    h('p', { class: 'big' }, `${percent(correct, total)}%`),
+    sub(`${correct} of ${total} correct`, 'center'),
+    wrong > 0 && card(`${wrong} to review`, 'They come back under Review tomorrow.'),
+    foot(wrong > 0 && button('See Review', () => go('review')), button('Practice again', () => go('setup'), 'ghost')),
   ];
 }
 
-function mistakesScreen() {
-  const list = mistakes(QUESTIONS, state.history);
+function noteCard(q, extra) {
+  const editing = view.editing === q.id;
+  const note = state.notes[q.id];
+  return h(
+    'div',
+    { class: 'card' },
+    h('span', { class: 'sub' }, meta(q)),
+    h('p', { class: 'q' }, q.q),
+    editing ? noteField(q.id) : note && h('p', { class: 'note' }, h('b', {}, 'My note'), note),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'pill', onclick: () => ((view.editing = editing ? null : q.id), render()) }, editing ? 'Done' : note ? 'Edit note' : '+ Add note'), extra),
+  );
+}
+
+function reviewListScreen() {
+  const groups = reviewGroups(QUESTIONS, state.review, dayNumber());
+  const open = [...groups.due, ...groups.soon, ...groups.later];
+  const rows = [['Due today', groups.due.length], ['Due in the next 3 days', groups.soon.length], ['Due later', groups.later.length], ['Learned', groups.learned.length]];
   return [
     back(),
-    title('My mistakes'),
-    sub(list.length ? 'A question leaves this list once you answer it correctly.' : 'Nothing here. Questions you get wrong will show up for another try.'),
-    list.map((q) => h('div', { class: 'card' }, h('span', { class: 'sub' }, meta(q)), h('p', { class: 'q' }, q.q))),
-    foot(list.length ? button(`Practice these ${list.length}`, () => startPractice(list)) : button('Start practice', () => go('setup'))),
+    title('Review'),
+    sub(`Missed questions come back after 1, 3 and 7 days. ${LEARNED} correct reviews and they are done.`),
+    h('div', { class: 'card' }, rows.map(([label, n]) => h('div', { class: 'kv' }, h('span', {}, label), h('b', {}, String(n))))),
+    open.map((q) => noteCard(q)),
+    foot(
+      groups.due.length ? button(`Review ${groups.due.length} due`, () => startPractice(groups.due)) : null,
+      open.length > groups.due.length ? button(`Practise all ${open.length} now`, () => startPractice(open), 'ghost') : null,
+      !open.length && button('Start practice', () => go('setup')),
+    ),
+  ];
+}
+
+function savedScreen() {
+  const list = QUESTIONS.filter((q) => state.saved[q.id]);
+  return [
+    back(),
+    title('Saved'),
+    !list.length && sub('Tap Save on any question to keep it here.'),
+    list.map((q) => noteCard(q, saveStar(q.id))),
+    foot(list.length ? button(`Practise these ${list.length}`, () => startPractice(list)) : button('Start practice', () => go('setup'))),
+  ];
+}
+
+function cheatsScreen() {
+  if (testRunning()) return leave('home');
+  const tab = view.tab ?? Object.keys(CHEAT_SHEET)[0];
+  return [
+    back(),
+    title('Cheat sheet'),
+    h('div', { class: 'chips' }, Object.keys(CHEAT_SHEET).map((name) => chip(name, name === tab, () => ((view.tab = name), render())))),
+    CHEAT_SHEET[tab].map(([heading, rows]) => h('div', { class: 'card' }, h('b', {}, heading), rows.map(([k, v]) => h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v))))),
+    sub('Typical values. Your laboratory or hospital may differ slightly.', 'fine'),
+  ];
+}
+
+function planScreen() {
+  const today = dayNumber();
+  const date = h('input', { type: 'date', class: 'field', id: 'exam', value: state.plan.examDate, min: dayKey() });
+  date.addEventListener('change', () => {
+    state.plan.examDate = date.value;
+    save();
+  });
+  // Redrawing on change would replace the field while the date is still being entered.
+  date.addEventListener('blur', () => setTimeout(render));
+  const left = daysToExam();
+  const unseen = QUESTIONS.length - answeredCount();
+  const monday = today - ((new Date().getDay() + 6) % 7);
+  return [
+    back(),
+    title('Study plan'),
+    h('label', { for: 'exam' }, 'Exam date'),
+    date,
+    h('h2', {}, 'Questions per day'),
+    h('div', { class: 'chips' }, [10, 20, 40].map((n) => chip(String(n), state.plan.goal === n, () => ((state.plan.goal = n), save(), render())))),
+    left > 0 && unseen > 0 && h('p', { class: 'note' }, `To see the remaining ${unseen} once before your exam, do about ${Math.ceil(unseen / left)} a day.`),
+    h(
+      'div',
+      { class: 'card' },
+      h('b', {}, `${streak(state.days, today)} day streak`),
+      h('div', { class: 'dots' }, ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((letter, i) => {
+        const done = Object.keys(state.days).some((key) => dayNumber(key) === monday + i);
+        return h('span', { class: done ? 'on' : '', 'aria-label': `${letter}${done ? ', practised' : ''}` }, letter);
+      })),
+    ),
+  ];
+}
+
+function settingsScreen() {
+  const choose = (label, key, options) => [
+    h('h2', {}, label),
+    h('div', { class: 'chips' }, Object.entries(options).map(([value, text]) => chip(text, state[key] === value, () => ((state[key] = value), save(), render())))),
+  ];
+  return [
+    back(),
+    title('Settings'),
+    choose('Appearance', 'theme', { auto: 'Follow phone', light: 'Light', dark: 'Dark' }),
+    choose('Text size', 'textSize', { normal: 'Normal', large: 'Large', xlarge: 'Extra large' }),
+    h('h2', {}, 'More'),
+    button('Study plan', () => go('plan'), 'ghost'),
+    button('Change name', () => go('rename'), 'ghost'),
+    foot(sub('Works without internet after the first visit.', 'fine center')),
   ];
 }
 
@@ -249,6 +482,7 @@ function progressScreen() {
   return [
     back(),
     title('My progress'),
+    weakButton(),
     h(
       'div',
       { class: 'card' },
@@ -271,8 +505,8 @@ function progressScreen() {
     ),
     foot(
       button('Reset my progress', () => {
-        if (!window.confirm('Delete all your progress and past scores?')) return;
-        Object.assign(state, { history: {}, seen: {}, tests: [], test: null });
+        if (!window.confirm('Delete all your progress, scores, notes and saved questions?')) return;
+        Object.assign(state, { history: {}, seen: {}, tests: [], test: null, practice: null, review: {}, notes: {}, saved: {}, days: {} });
         save();
         render();
       }, 'ghost'),
@@ -301,7 +535,8 @@ function testSetup() {
     back(),
     title('Timed test'),
     choices,
-    card('How it works', "Random questions, in the exam's category mix. You can pause. Answers appear after each part."),
+    h('h2', {}, 'Before you start'),
+    info('About 72 seconds per question.', 'Questions are random, in the exam\'s category mix.', 'Answers show only after a part ends.', 'No answer counts as wrong, so guess.', 'You can pause, flag and go back.', 'The cheat sheet is closed during a test.'),
     foot(button(`Start ${TESTS[view.size].name.toLowerCase()}`, () => startTest(view.size), '', { disabled: !canBuild(TESTS[view.size], QUESTIONS) })),
   ];
 }
@@ -329,6 +564,7 @@ function testScreen() {
   const t = state.test;
   if (!t) {
     view = { name: 'testSetup', size: 'short' };
+    record('replaceState');
     return testSetup();
   }
   if (t.phase === 'review') return reviewScreen();
@@ -341,6 +577,12 @@ function testScreen() {
 const timeBar = (right) => h('div', { class: 'top' }, h('span', { class: 'time', id: 'clock', role: 'timer' }, clock(state.test.remainingMs)), right);
 const pauseButton = () => h('button', { type: 'button', class: 'pill', onclick: () => update((t) => (t.paused = true)) }, '❚❚ Pause');
 
+function pace() {
+  const t = state.test;
+  const ids = t.parts[t.part];
+  return paceText(TESTS[t.size].minutes * 60000, ids.length, ids.filter((id) => t.answers[id] !== undefined).length, t.remainingMs);
+}
+
 function questionScreen() {
   const t = state.test;
   const ids = t.parts[t.part];
@@ -351,12 +593,13 @@ function questionScreen() {
   const grid = () => go('test', { grid: true });
   return [
     timeBar(pauseButton()),
+    h('p', { class: 'pace', id: 'pace' }, pace()),
     bar(percent(t.index + 1, ids.length)),
     h(
       'div',
       { class: 'top' },
       h('span', {}, `${t.parts.length > 1 ? `Part ${t.part + 1} · ` : ''}Question ${t.index + 1} of ${ids.length}`),
-      h('button', { type: 'button', class: 'pill', 'aria-pressed': String(!!t.flags[id]), onclick: () => update((test) => (test.flags[id] = !test.flags[id])) }, t.flags[id] ? '⚑ Flagged' : '⚑ Flag'),
+      h('span', { class: 'row' }, saveStar(id), h('button', { type: 'button', class: 'pill', 'aria-pressed': String(!!t.flags[id]), onclick: () => update((test) => (test.flags[id] = !test.flags[id])) }, t.flags[id] ? '⚑ Flagged' : '⚑ Flag')),
     ),
     h('p', { class: 'q' }, q.q),
     options(q, t.orders[id], t.answers[id], (choice) => {
@@ -413,7 +656,7 @@ function submitPart() {
   const now = Date.now();
   for (const id of t.parts[t.part]) {
     state.seen[id] = now;
-    if (t.answers[id] !== undefined) state.history[id] = t.answers[id];
+    if (t.answers[id] !== undefined) recordAnswer(id, t.answers[id]);
   }
   if (t.part === t.parts.length - 1) {
     const { correct, total } = tally(t.parts.flat(), t.answers, byId);
@@ -514,7 +757,7 @@ function resultsScreen() {
   const ids = t.parts.flat();
   const { correct, total, sections } = tally(ids, t.answers, byId);
   const score = percent(correct, total);
-  if (view.answers) return [back('Results', 'test'), title('Answers'), answerList(ids)];
+  if (view.answers) return [h('div', { class: 'top' }, link('‹ Results', () => history.back())), title('Answers'), answerList(ids)];
   return [
     back(),
     h('p', { class: 'big' }, `${score}%`),
@@ -533,8 +776,9 @@ function resultsScreen() {
 }
 
 const SCREENS = {
-  home, setup: setupScreen, practice: practiceScreen, practiceDone, mistakes: mistakesScreen,
-  progress: progressScreen, testSetup, test: testScreen,
+  home, setup: setupScreen, practice: practiceScreen, practiceDone, review: reviewListScreen,
+  savedList: savedScreen, cheats: cheatsScreen, plan: planScreen, settings: settingsScreen,
+  progress: progressScreen, testSetup, test: testScreen, rename: welcomeScreen,
 };
 
 const answering = () => view.name === 'test' && state.test?.phase === 'answer' && !state.test.paused;
@@ -554,6 +798,8 @@ setInterval(() => {
   save();
   const el = document.getElementById('clock');
   if (el) el.textContent = clock(t.remainingMs);
+  const paceEl = document.getElementById('pace');
+  if (paceEl) paceEl.textContent = pace();
 }, 250);
 
 window.addEventListener('storage', (e) => {
@@ -566,4 +812,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && answering()) update((t) => (t.paused = true));
 });
 
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyLook);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Offline use unavailable', e));
+
+view = history.state?.view ?? view;
+record('replaceState');
 render();
