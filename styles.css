@@ -89,3 +89,4 @@ textarea.field { padding: 10px 14px; resize: vertical; }
 .top { flex-wrap: wrap; }
 .top h1 { color: var(--ink); }
 .pill { white-space: nowrap; }
+.sub { white-space: pre-line; }

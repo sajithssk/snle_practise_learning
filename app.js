@@ -376,11 +376,14 @@ function practiceDone() {
 function noteCard(q, extra) {
   const editing = view.editing === q.id;
   const note = state.notes[q.id];
+  const shown = view.shown === q.id;
   return h(
     'div',
     { class: 'card' },
     h('span', { class: 'sub' }, meta(q)),
     h('p', { class: 'q' }, q.q),
+    shown && [h('p', { class: 'tag ok' }, `✓ Correct: ${q.options[q.answer]}`), h('p', { class: 'sub' }, q.why)],
+    h('button', { type: 'button', class: 'pill', onclick: () => ((view.shown = shown ? null : q.id), render()) }, shown ? 'Hide answer' : 'Show answer'),
     editing ? noteField(q.id) : note && h('p', { class: 'note' }, h('b', {}, 'My note'), note),
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'pill', onclick: () => ((view.editing = editing ? null : q.id), render()) }, editing ? 'Done' : note ? 'Edit note' : '+ Add note'), extra),
   );

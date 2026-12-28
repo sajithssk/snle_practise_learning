@@ -52,7 +52,7 @@ test('several categories can be combined, none means all', () => {
 test('calculations are a practice category but not a timed test one', () => {
   const calc = filterQuestions(QUESTIONS, ['calc'], 'all');
   assert.equal(calc.length, 55);
-  assert.ok(calc.every((q) => CATEGORIES[q.cat]));
+  assert.ok(calc.every((q) => CATEGORIES[q.cat] && /^Formula: .+\nCalculation: /.test(q.why)));
   for (const t of Object.values(TESTS)) assert.ok(!('calc' in t.quota));
 });
 
