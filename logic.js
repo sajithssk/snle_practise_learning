@@ -9,6 +9,11 @@ export const CATEGORIES = {
 
 export const LEVELS = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 
+// Practice also offers calculations, which cut across the categories.
+export const PRACTICE_CATEGORIES = { ...CATEGORIES, calc: 'Calculations' };
+
+const inCategory = (q, cat) => (cat === 'calc' ? q.calc : q.cat === cat);
+
 // Categories the official blueprint counts inside a larger section.
 export const SECTION_OF = { mhc: 'adult', pharm: 'fund' };
 
@@ -40,7 +45,7 @@ export function pick(pool, count, seen, rnd = Math.random) {
 
 // An empty category list means all categories.
 export function filterQuestions(questions, categories, level) {
-  return questions.filter((q) => (!categories.length || categories.includes(q.cat)) && (level === 'all' || q.level === level));
+  return questions.filter((q) => (!categories.length || categories.some((cat) => inCategory(q, cat))) && (level === 'all' || q.level === level));
 }
 
 export function canBuild(test, questions) {

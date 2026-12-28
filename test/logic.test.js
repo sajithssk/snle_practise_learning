@@ -49,6 +49,13 @@ test('several categories can be combined, none means all', () => {
   assert.equal(filterQuestions(QUESTIONS, [], 'all').length, QUESTIONS.length);
 });
 
+test('calculations are a practice category but not a timed test one', () => {
+  const calc = filterQuestions(QUESTIONS, ['calc'], 'all');
+  assert.equal(calc.length, 55);
+  assert.ok(calc.every((q) => CATEGORIES[q.cat]));
+  for (const t of Object.values(TESTS)) assert.ok(!('calc' in t.quota));
+});
+
 test('unseen questions are picked before seen ones, oldest first', () => {
   const pool = [{ id: 'new' }, { id: 'old' }, { id: 'recent' }];
   assert.deepEqual(pick(pool, 3, { old: 1, recent: 2 }).map((q) => q.id), ['new', 'old', 'recent']);

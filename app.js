@@ -1,6 +1,6 @@
 import { QUESTIONS } from './questions.js';
 import {
-  CATEGORIES, LEVELS, TESTS, PASS_TARGET, sizeOf, shuffle, pick, filterQuestions,
+  CATEGORIES, PRACTICE_CATEGORIES, LEVELS, TESTS, PASS_TARGET, sizeOf, shuffle, pick, filterQuestions,
   canBuild, buildParts, tally, mistakes, percent, clock,
   LEARNED, dayKey, dayNumber, schedule, reviewGroups, streak, weakest, paceText,
 } from './logic.js';
@@ -229,7 +229,7 @@ function setupScreen() {
       'div',
       { class: 'chips' },
       chip('All', !setup.categories.length, set('categories', [])),
-      Object.entries(CATEGORIES).map(([cat, text]) => chip(text, setup.categories.includes(cat), toggle(cat))),
+      Object.entries(PRACTICE_CATEGORIES).map(([cat, text]) => chip(text, setup.categories.includes(cat), toggle(cat))),
     ),
     h('h2', {}, 'Difficulty'),
     h('div', { class: 'chips' }, Object.entries({ all: 'All', ...LEVELS }).map(([value, text]) => chip(text, setup.level === value, set('level', value)))),
@@ -488,10 +488,11 @@ function progressScreen() {
       { class: 'card' },
       h('b', {}, `${done.length} of ${QUESTIONS.length} answered`),
       h('span', { class: 'sub' }, done.length ? `${percent(right, done.length)}% correct · practice target ${PASS_TARGET}%` : 'Answer a question to see your score'),
-      Object.entries(CATEGORIES).map(([cat, label]) => {
-        const all = QUESTIONS.filter((q) => q.cat === cat).length;
-        const n = done.filter((q) => q.cat === cat).length;
-        const ok = done.filter((q) => q.cat === cat && state.history[q.id] === q.answer).length;
+      Object.entries(PRACTICE_CATEGORIES).map(([cat, label]) => {
+        const all = filterQuestions(QUESTIONS, [cat], 'all').length;
+        const mine = filterQuestions(done, [cat], 'all');
+        const n = mine.length;
+        const ok = mine.filter((q) => state.history[q.id] === q.answer).length;
         return [h('div', { class: 'score' }, h('span', {}, label), h('b', {}, `${n} of ${all}${n ? ` · ${percent(ok, n)}% correct` : ''}`)), bar(percent(n, all))];
       }),
     ),
