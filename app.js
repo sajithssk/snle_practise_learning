@@ -689,6 +689,20 @@ async function resetApp() {
   go('home');
 }
 
+// True when opened from the Home Screen icon, where there is nothing left to install.
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+// No browser on iPhone lets a website install itself, so this explains the steps.
+function showInstallSteps() {
+  const steps = [
+    "Open your browser's Share button or menu",
+    'Choose "Add to Home Screen"',
+    'Confirm, then open the app from the new icon',
+  ];
+  const message = `${steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nBest done before you start studying. Your progress may not move to the new icon.`;
+  ask('Add to your Home Screen', message, 'Got it', '', null);
+}
+
 function settingsScreen() {
   const choose = (label, key, options) => [
     h('h2', {}, label),
@@ -700,6 +714,7 @@ function settingsScreen() {
     choose('Appearance', 'theme', { auto: 'Follow phone', light: 'Light', dark: 'Dark' }),
     choose('Text size', 'textSize', { normal: 'Normal', large: 'Large', xlarge: 'Extra large' }),
     h('h2', {}, 'More'),
+    !installed() && button('Install app', showInstallSteps, 'ghost'),
     button('Study plan', () => go('plan'), 'ghost'),
     button('Change name', () => go('rename'), 'ghost'),
     h('h2', { class: 'danger-title' }, 'Start over'),

@@ -3,7 +3,7 @@ const el = (tag, className, text) => Object.assign(document.createElement(tag), 
 export const closeDialogs = () => document.querySelectorAll('dialog.ask').forEach((d) => d.close());
 
 // The app's own yes/no popup; resolves false on cancel, Escape, a tap outside or closeDialogs().
-export function ask(title, message, confirmLabel, kind = '') {
+export function ask(title, message, confirmLabel, kind = '', cancelLabel = 'Cancel') {
   closeDialogs();
   const dialog = el('dialog', 'ask', '');
   const heading = el('h2', '', title);
@@ -13,9 +13,10 @@ export function ask(title, message, confirmLabel, kind = '') {
   dialog.setAttribute('aria-labelledby', heading.id);
   dialog.setAttribute('aria-describedby', text.id);
   const yes = el('button', `btn ${kind}`, confirmLabel);
-  const no = el('button', 'btn ghost', 'Cancel');
+  // Without a cancel label the popup only informs.
+  const no = el('button', 'btn ghost', cancelLabel ?? '');
   yes.type = no.type = 'button';
-  dialog.append(heading, text, yes, no);
+  dialog.append(heading, text, yes, ...(cancelLabel ? [no] : []));
   document.body.append(dialog);
   return new Promise((resolve) => {
     let answer = false;
@@ -30,6 +31,6 @@ export function ask(title, message, confirmLabel, kind = '') {
       resolve(answer);
     });
     dialog.showModal();
-    no.focus();
+    (cancelLabel ? no : yes).focus();
   });
 }
