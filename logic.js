@@ -141,3 +141,23 @@ export function paceText(totalMs, count, answered, remainingMs) {
   if (!minutes) return 'On pace';
   return `${Math.abs(minutes)} ${Math.abs(minutes) === 1 ? 'minute' : 'minutes'} ${minutes > 0 ? 'ahead of' : 'behind'} pace`;
 }
+
+const READY_WEIGHTS = { adult: 40, mch: 30, fund: 20, mgmt: 10 };
+
+// Accuracy on the latest answers, weighted like the exam; null until there is enough to go on.
+export function readiness(questions, history, seen, { latest = 200, minimum = 50, perSection = 5 } = {}) {
+  const recent = questions
+    .filter((q) => history[q.id] !== undefined)
+    .sort((a, b) => (seen[b.id] || 0) - (seen[a.id] || 0))
+    .slice(0, latest);
+  const sections = Object.keys(READY_WEIGHTS).map((section) => {
+    const mine = recent.filter((q) => (SECTION_OF[q.cat] ?? q.cat) === section);
+    return { section, done: mine.length, score: percent(mine.filter((q) => history[q.id] === q.answer).length, mine.length) };
+  });
+  const enough = recent.length >= minimum && sections.every((s) => s.done >= perSection);
+  const score = enough ? Math.round(sections.reduce((sum, s) => sum + (s.score * READY_WEIGHTS[s.section]) / 100, 0)) : null;
+  return { score, answered: recent.length, minimum, sections };
+}
+
+// The same question for everyone all day, a different one tomorrow.
+export const dailyQuestion = (questions, day) => questions[(day * 7919) % questions.length];

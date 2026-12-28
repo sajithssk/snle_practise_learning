@@ -2,11 +2,12 @@ import { QUESTIONS } from './questions.js';
 import {
   CATEGORIES, PRACTICE_CATEGORIES, LEVELS, TESTS, PASS_TARGET, sizeOf, shuffle, pick, filterQuestions,
   canBuild, buildParts, tally, mistakes, percent, clock,
-  LEARNED, dayKey, dayNumber, schedule, reviewGroups, streak, weakest, paceText,
+  LEARNED, dayKey, dayNumber, schedule, reviewGroups, streak, weakest, paceText, readiness, dailyQuestion, SECTION_OF,
 } from './logic.js';
 import { CHEAT_SHEET } from './cheatsheet.js';
 import { WHY_NOT } from './whynot.js';
 import { enterScreen, fillBars, answered as playAnswered, countUp, confetti } from './motion.js';
+import { ask, closeDialogs } from './dialog.js';
 
 const KEY = 'snle.v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -23,7 +24,7 @@ let lastTick = 0;
 function load() {
   const empty = {
     name: '', history: {}, seen: {}, tests: [], test: null, practice: null, review: null,
-    notes: {}, saved: {}, days: {}, plan: { examDate: '', goal: 20 }, theme: 'auto', textSize: 'normal',
+    notes: {}, saved: {}, days: {}, daily: null, plan: { examDate: '', goal: 20 }, theme: 'auto', textSize: 'normal',
   };
   let raw = null;
   try {
@@ -33,6 +34,7 @@ function load() {
     if (saved.test && !saved.test.parts.flat().every((id) => byId[id])) saved.test = null;
     if (saved.test?.phase === 'answer') saved.test.paused = true;
     if (saved.practice && !saved.practice.items.every((item) => byId[item.id])) saved.practice = null;
+    if (saved.daily && !byId[saved.daily.id]) saved.daily = null;
     // Mistakes made before reviews existed are due straight away.
     saved.review ??= Object.fromEntries(mistakes(QUESTIONS, saved.history).map((q) => [q.id, { box: 0, due: dayNumber() }]));
     return saved;
@@ -71,6 +73,7 @@ const title = (text) => h('h1', {}, text);
 const sub = (text, cls = '') => h('p', { class: `sub ${cls}` }, text);
 const foot = (...children) => h('div', { class: 'end' }, ...children);
 const bar = (value, from) => h('div', { class: 'bar' }, h('span', { style: `width:${value}%`, 'data-from': from == null ? null : `${from}%` }));
+const credit = () => h('p', { class: 'credit' }, 'Made with ', h('span', { class: 'heart', role: 'img', 'aria-label': 'love' }, '♥'), ' by Sajith');
 const ring = (score) => h('div', { class: 'ring', style: `--p:${score}`, 'data-score': score, role: 'img', 'aria-label': `${score} percent` }, h('b', {}, `${score}%`));
 const dots = (step) => h('div', { class: 'dots', 'aria-label': `Step ${step + 1} of 3` }, [0, 1, 2].map((i) => h('span', { class: i === step ? 'on' : '' })));
 const link = (label, onclick) => h('button', { type: 'button', class: 'link', onclick }, label);
@@ -78,7 +81,10 @@ const back = (label = 'Home', to = 'home') => h('div', { class: 'top' }, link(`�
 const info = (...lines) => h('ul', { class: 'info' }, lines.map((line) => h('li', {}, line)));
 const meta = (q) => `${CATEGORIES[q.cat]} · ${LEVELS[q.level]}`;
 
-const DEPTH = { home: 0, examStep: 0, goalStep: 0, practice: 2, practiceDone: 2, rename: 2 };
+const DEPTH = {
+  home: 0, examStep: 0, goalStep: 0, plan: 2, setup: 2, review: 2, savedList: 2, cheats: 2, answered: 2, ready: 2,
+  rename: 3, daily: 3, practice: 3, practiceDone: 3,
+};
 const depthOf = (v) => (v.name === 'test' && (v.grid || v.answers) ? 2 : (DEPTH[v.name] ?? 1));
 // One depth per history step, so the phone's back button walks up one screen at a time.
 let trail = history.state?.trail ?? [0];
@@ -87,6 +93,7 @@ let pending = null;
 const record = (method) => history[method]({ view, trail: [...trail] }, '');
 
 function show(next) {
+  closeDialogs();
   if (answering() && next.name !== 'test') {
     state.test.paused = true;
     save();
@@ -100,9 +107,9 @@ function show(next) {
 // Timed questions stay still so nothing distracts from the clock.
 function animate() {
   if (view.name === 'test' && state.test?.phase === 'answer') return;
-  enterScreen(root, view.name === 'home' && !!state.name);
+  enterScreen(root, ['home', 'practise', 'ready', 'answered', 'settings'].includes(view.name) && !!state.name);
   fillBars(root);
-  const ring = root.querySelector('.ring');
+  const ring = root.querySelector('[data-score]');
   if (ring) countUp(ring);
   if (view.celebrate) {
     view.celebrate = false;
@@ -152,7 +159,30 @@ function applyLook() {
 function render() {
   applyLook();
   const screen = state.name ? SCREENS[view.name]() : welcomeScreen();
+  updateTabs();
   root.replaceChildren(...(saveFailed ? [h('p', { class: 'note', role: 'alert' }, 'Your progress could not be saved on this device.')] : []), ...screen.flat(Infinity).filter(Boolean));
+}
+
+const TABS = [
+  { label: 'Home', icon: '⌂', screens: ['home', 'settings', 'plan', 'ready', 'daily'], open: () => go('home') },
+  { label: 'Practise', icon: '✎', screens: ['practise', 'setup', 'review', 'savedList', 'cheats'], open: () => go('practise') },
+  { label: 'Test', icon: '◷', screens: ['testSetup', 'test'], open: () => openTest() },
+  { label: 'Progress', icon: '▥', screens: ['progress', 'answered'], open: () => go('progress') },
+];
+// Created once so the marker can slide between tabs.
+const tabBar = h('nav', { class: 'tabs', 'aria-label': 'Main' }, h('span', { class: 'ink', 'aria-hidden': 'true' }),
+  TABS.map((tab) => h('button', { type: 'button', onclick: tab.open }, h('i', { 'aria-hidden': 'true' }, tab.icon), tab.label)));
+document.body.append(tabBar);
+
+// Hidden wherever leaving by accident would cost something: questions, a running test, first-visit steps.
+function updateTabs() {
+  const index = TABS.findIndex((tab) => tab.screens.includes(view.name));
+  const hidden = !state.name || index < 0 || (view.name === 'test' && testRunning());
+  tabBar.hidden = hidden;
+  document.body.classList.toggle('with-tabs', !hidden);
+  if (hidden) return;
+  tabBar.firstElementChild.style.transform = `translateX(${index * 100}%)`;
+  tabBar.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', i === index ? 'page' : 'false'));
 }
 
 function card(heading, text, onclick, disabled = false) {
@@ -169,6 +199,7 @@ function welcomeScreen() {
     h('label', { for: 'name' }, 'What is your name?'),
     input,
     h('button', { type: 'submit', class: 'btn' }, 'Continue'),
+    !state.name && credit(),
   );
   input.value = state.name;
   form.addEventListener('submit', (e) => {
@@ -226,28 +257,145 @@ function studyCard() {
   );
 }
 
+const readinessLabel = (score) => (score < PASS_TARGET ? 'Below the practice target' : score < 75 ? 'Getting there' : 'Looking strong');
+
+function readinessCard() {
+  const { score, answered, minimum } = readiness(QUESTIONS, state.history, state.seen);
+  return h(
+    'button',
+    { type: 'button', class: 'card', onclick: () => go('ready') },
+    h('b', {}, score === null ? 'Readiness' : `Readiness: ${score}%`),
+    score !== null && h('div', { class: 'bar meter' }, h('span', { style: `width:${score}%` })),
+    h('span', { class: 'sub' }, score !== null ? `${readinessLabel(score)}. Tap for details.` : answered < minimum ? `Answer ${minimum - answered} more questions to see it.` : 'Answer a few in every section to see it.'),
+  );
+}
+
+const quickTen = () => startPractice(pick(QUESTIONS, 10, state.seen));
+
 function home() {
-  const groups = reviewGroups(QUESTIONS, state.review, dayNumber());
-  const saved = Object.keys(state.saved).filter((id) => byId[id]).length;
-  const tile = (heading, text, onclick, disabled) => card(heading, text, onclick, disabled);
+  const doneToday = state.daily?.day === dayKey() && state.daily.choice !== null;
   return [
     h('div', { class: 'top' }, title(`Hi, ${state.name}`), h('button', { type: 'button', class: 'pill', onclick: () => go('settings') }, '⚙ Settings')),
     studyCard(),
-    state.practice && h('button', { type: 'button', class: 'card current', onclick: () => go('practice') }, h('b', {}, 'Continue practice'), h('span', { class: 'sub' }, `Question ${state.practice.index + 1} of ${state.practice.items.length}`)),
-    card('Practice', 'No time limit. See the answer after each question.', () => go('setup')),
-    card(testRunning() ? 'Continue timed test' : 'Timed test', testRunning() ? 'Your test is saved where you left it.' : state.test ? 'See your last results or start a new test.' : 'Works like the real exam.', openTest),
     h(
       'div',
       { class: 'grid2' },
-      tile('Review', groups.due.length ? `${groups.due.length} due today` : 'Nothing due today', () => go('review')),
-      tile('Saved', `${saved} ${saved === 1 ? 'question' : 'questions'}`, () => go('savedList')),
-      tile('My progress', `${percent(answeredCount(), QUESTIONS.length)}% done`, () => go('progress')),
-      tile('Cheat sheet', testRunning() ? 'Closed during a test' : 'Values, antidotes', () => go('cheats'), testRunning()),
+      h('button', { type: 'button', class: 'card quick', onclick: quickTen }, h('b', {}, '⚡ Quick 10'), h('span', { class: 'sub' }, 'Start now')),
+      h('button', { type: 'button', class: 'card', onclick: () => go('daily') }, h('b', {}, "📅 Today's question"), h('span', { class: 'sub' }, doneToday ? 'Answered ✓' : 'Not answered yet')),
     ),
+    readinessCard(),
+    state.practice && h('button', { type: 'button', class: 'card current', onclick: () => go('practice') }, h('b', {}, 'Continue practice'), h('span', { class: 'sub' }, `Question ${state.practice.index + 1} of ${state.practice.items.length}`)),
+    testRunning() && h('button', { type: 'button', class: 'card current', onclick: openTest }, h('b', {}, 'Continue timed test'), h('span', { class: 'sub' }, 'Your test is saved where you left it.')),
     foot(
       h('p', { class: 'note' }, 'Tip: add this page to your Home Screen and open it from there, so your progress is kept.'),
       sub('Not affiliated with SCFHS or Prometric. Questions are not reviewed by a nurse.', 'fine center'),
+      credit(),
     ),
+  ];
+}
+
+function practiseScreen() {
+  const groups = reviewGroups(QUESTIONS, state.review, dayNumber());
+  const saved = Object.keys(state.saved).filter((id) => byId[id]).length;
+  return [
+    title('Practise'),
+    card('Choose categories', 'No time limit. See the answer after each question.', () => go('setup')),
+    weakButton(),
+    card('Review', groups.due.length ? `${groups.due.length} due today` : 'Nothing due today', () => go('review')),
+    card('Saved', `${saved} ${saved === 1 ? 'question' : 'questions'}`, () => go('savedList')),
+    card('Cheat sheet', testRunning() ? 'Closed during a test' : 'Values and antidotes', () => go('cheats'), testRunning()),
+  ];
+}
+
+function dailyScreen() {
+  const today = dayKey();
+  if (state.daily?.day !== today) {
+    state.daily = { day: today, id: dailyQuestion(QUESTIONS, dayNumber()).id, order: shuffle([0, 1, 2, 3]), choice: null };
+    save();
+  }
+  const { id, order, choice } = state.daily;
+  const q = byId[id];
+  const answered = choice !== null;
+  const answer = (picked) => {
+    state.daily.choice = picked;
+    recordAnswer(id, picked);
+    state.seen[id] = Date.now();
+    save();
+    render();
+    playAnswered(root);
+  };
+  return [
+    back(),
+    title("📅 Today's question"),
+    sub(meta(q)),
+    h('p', { class: 'q' }, q.q),
+    options(q, order, answered ? choice : undefined, answered ? null : answer, view.explain),
+    answered && h(
+      'div',
+      { class: 'card', 'aria-live': 'polite' },
+      h('b', {}, choice === q.answer ? 'Correct 🎉' : 'Not quite'),
+      h('span', { class: 'sub' }, q.why),
+      choice !== q.answer && !view.explain && [h('b', {}, 'Why yours is wrong'), h('span', { class: 'sub' }, whyNot(q, choice))],
+    ),
+    answered && button(view.explain ? 'Hide other explanations' : 'Explain all options', () => ((view.explain = !view.explain), render()), 'ghost'),
+    foot(answered ? [sub('Come back tomorrow for the next one.', 'center'), button('⚡ Quick 10', quickTen)] : sub('Tap an answer', 'center')),
+  ];
+}
+
+function readyScreen() {
+  const { score, answered, minimum, sections } = readiness(QUESTIONS, state.history, state.seen);
+  const labels = { adult: 'Adult nursing (40% of exam)', mch: 'Maternal and child (30%)', fund: 'Fundamentals (20%)', mgmt: 'Management (10%)' };
+  const lowest = [...sections].filter((s) => s.done).sort((a, b) => a.score - b.score)[0];
+  const improve = () => {
+    const pool = QUESTIONS.filter((q) => (SECTION_OF[q.cat] ?? q.cat) === lowest.section);
+    startPractice(pick(pool, 20, state.seen));
+  };
+  return [
+    back(),
+    title('Readiness'),
+    h(
+      'div',
+      { class: 'card center' },
+      score === null
+        ? [h('b', {}, 'Not enough answers yet'), h('span', { class: 'sub' }, `${answered} of ${minimum} answered, with at least 5 in every section.`)]
+        : [
+          h('div', { class: 'big', 'data-score': score }, h('span', {}, `${score}%`)),
+          h('div', { class: 'bar meter' }, h('span', { style: `width:${score}%` })),
+          h('span', { class: 'sub' }, `${readinessLabel(score)} · practice target ${PASS_TARGET}%`),
+        ],
+    ),
+    h('div', { class: 'card' }, sections.map((s) => [
+      h('div', { class: 'score' }, h('span', {}, labels[s.section]), h('b', {}, s.done ? `${s.score}%` : '–')),
+      bar(s.score),
+    ])),
+    lowest && button(`Practise ${CATEGORIES[lowest.section]}`, improve),
+    sub('An estimate from your last 200 answers, weighted like the exam. It is not an official score and cannot predict a pass.', 'fine'),
+  ];
+}
+
+const FILTERS = {
+  all: ['All', (q) => state.history[q.id] !== undefined],
+  wrong: ['Wrong', (q) => state.history[q.id] !== undefined && state.history[q.id] !== q.answer],
+  right: ['Right', (q) => state.history[q.id] === q.answer],
+  saved: ['Saved', (q) => !!state.saved[q.id]],
+};
+
+function answeredScreen() {
+  const filter = view.filter ?? 'all';
+  const list = QUESTIONS.filter(FILTERS[filter][1]).sort((a, b) => (state.seen[b.id] || 0) - (state.seen[a.id] || 0));
+  const limit = view.limit ?? 30;
+  const status = (q) => (state.history[q.id] === undefined ? h('p', { class: 'sub' }, 'Not answered') : h('p', { class: `tag ${state.history[q.id] === q.answer ? 'ok' : 'bad'}` }, state.history[q.id] === q.answer ? '✓ Right' : '✕ Wrong'));
+  return [
+    back('Progress', 'progress'),
+    title('My answered questions'),
+    h('div', { class: 'chips' }, Object.entries(FILTERS).map(([key, [label]]) => chip(label, key === filter, () => {
+      Object.assign(view, { filter: key, limit: 30 });
+      render();
+      enterScreen(root, true);
+    }))),
+    !list.length && sub('Nothing here yet.'),
+    list.slice(0, limit).map((q) => noteCard(q, [status(q), saveStar(q.id)])),
+    list.length > limit && button(`Show more (${list.length - limit} left)`, () => ((view.limit = limit + 30), render()), 'ghost'),
   ];
 }
 
@@ -264,7 +412,7 @@ function setupScreen() {
     render();
   };
   return [
-    back(),
+    back('Practise', 'practise'),
     title('Practice'),
     info('No time limit.', 'You see the answer and why after each question.', 'Wrong answers come back under Review.'),
     weakButton(),
@@ -287,9 +435,9 @@ function setupScreen() {
   ];
 }
 
-function startPractice(questions) {
+async function startPractice(questions) {
   const unfinished = state.practice?.items.some((item) => item.choice !== null);
-  if (unfinished && !window.confirm('Start a new round? Your unfinished practice will be replaced.')) return;
+  if (unfinished && !(await ask('Start a new round?', 'Your unfinished practice will be replaced.', 'Start new round'))) return;
   state.practice = { items: shuffle(questions).map((q) => ({ id: q.id, order: shuffle([0, 1, 2, 3]), choice: null })), index: 0 };
   save();
   go('practice');
@@ -451,7 +599,7 @@ function reviewListScreen() {
   const open = [...groups.due, ...groups.soon, ...groups.later];
   const rows = [['Due today', groups.due.length], ['Due in the next 3 days', groups.soon.length], ['Due later', groups.later.length], ['Learned', groups.learned.length]];
   return [
-    back(),
+    back('Practise', 'practise'),
     title('Review'),
     sub(`Missed questions come back after 1, 3 and 7 days. ${LEARNED} correct reviews and they are done.`),
     h('div', { class: 'card' }, rows.map(([label, n]) => h('div', { class: 'kv' }, h('span', {}, label), h('b', {}, String(n))))),
@@ -467,7 +615,7 @@ function reviewListScreen() {
 function savedScreen() {
   const list = QUESTIONS.filter((q) => state.saved[q.id]);
   return [
-    back(),
+    back('Practise', 'practise'),
     title('Saved'),
     !list.length && sub('Tap Save on any question to keep it here.'),
     list.map((q) => noteCard(q, saveStar(q.id))),
@@ -479,7 +627,7 @@ function cheatsScreen() {
   if (testRunning()) return leave('home');
   const tab = view.tab ?? Object.keys(CHEAT_SHEET)[0];
   return [
-    back(),
+    back('Practise', 'practise'),
     title('Cheat sheet'),
     h('div', { class: 'chips' }, Object.keys(CHEAT_SHEET).map((name) => chip(name, name === tab, () => ((view.tab = name), render())))),
     CHEAT_SHEET[tab].map(([heading, rows]) => h('div', { class: 'card' }, h('b', {}, heading), rows.map(([k, v]) => h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v))))),
@@ -519,6 +667,28 @@ function planScreen() {
   ];
 }
 
+async function resetApp() {
+  const lost = [
+    'Your name, exam date and daily goal',
+    'Progress, scores and streak',
+    'Saved questions and notes',
+    'Unfinished practice and tests',
+    'Appearance and text size',
+  ];
+  const message = `This permanently deletes:\n${lost.map((item) => `• ${item}`).join('\n')}\nThis cannot be undone.`;
+  if (!(await ask('Reset the whole app?', message, 'Delete everything', 'danger'))) return;
+  try {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(`${KEY}.bak`);
+  } catch {
+    saveFailed = true;
+    return render();
+  }
+  Object.assign(state, load());
+  Object.assign(setup, { categories: [], level: 'all', count: 10 });
+  go('home');
+}
+
 function settingsScreen() {
   const choose = (label, key, options) => [
     h('h2', {}, label),
@@ -532,7 +702,10 @@ function settingsScreen() {
     h('h2', {}, 'More'),
     button('Study plan', () => go('plan'), 'ghost'),
     button('Change name', () => go('rename'), 'ghost'),
-    foot(sub('Works without internet after the first visit.', 'fine center')),
+    h('h2', { class: 'danger-title' }, 'Start over'),
+    button('Reset app', resetApp, 'danger'),
+    sub('Removes everything saved on this phone, as if you opened the app for the first time.'),
+    foot(sub('Works without internet after the first visit.', 'fine center'), credit()),
   ];
 }
 
@@ -542,6 +715,7 @@ function progressScreen() {
   return [
     back(),
     title('My progress'),
+    card('My answered questions', 'Look back by right, wrong or saved.', () => go('answered')),
     weakButton(),
     h(
       'div',
@@ -565,9 +739,9 @@ function progressScreen() {
         : h('span', { class: 'sub' }, 'Finish a practice round or a test to see it here'),
     ),
     foot(
-      button('Reset my progress', () => {
-        if (!window.confirm('Delete all your progress, scores, notes and saved questions?')) return;
-        Object.assign(state, { history: {}, seen: {}, tests: [], test: null, practice: null, review: {}, notes: {}, saved: {}, days: {} });
+      button('Reset my progress', async () => {
+        if (!(await ask('Reset your progress?', 'This deletes all your progress, scores, notes and saved questions. It cannot be undone.', 'Delete everything'))) return;
+        Object.assign(state, { history: {}, seen: {}, tests: [], test: null, practice: null, review: {}, notes: {}, saved: {}, days: {}, daily: null });
         save();
         render();
       }, 'ghost'),
@@ -707,7 +881,12 @@ function gridScreen() {
     ),
     foot(
       left > 0 && h('p', { class: 'note' }, `${left} questions have no answer. They count as wrong.`),
-      button(label, () => window.confirm(`${label}? You cannot change these answers afterwards.`) && submitPart()),
+      button(label, async () => {
+        const part = t.part;
+        if (!(await ask(`${label}?`, 'You cannot change these answers afterwards.', label))) return;
+        // Time may have run out while the popup was open.
+        if (state.test === t && t.phase === 'answer' && t.part === part) submitPart();
+      }),
     ),
   ];
 }
@@ -732,8 +911,8 @@ function submitPart() {
 }
 
 function quitButton() {
-  return button('Quit test', () => {
-    if (!window.confirm('Quit this test? Your answers in it will be lost.')) return;
+  return button('Quit test', async () => {
+    if (!(await ask('Quit this test?', 'Your answers in it will be lost.', 'Quit test'))) return;
     state.test = null;
     save();
     go('home');
@@ -837,7 +1016,7 @@ function resultsScreen() {
 }
 
 const SCREENS = {
-  home, setup: setupScreen, practice: practiceScreen, practiceDone, review: reviewListScreen,
+  home, practise: practiseScreen, daily: dailyScreen, ready: readyScreen, answered: answeredScreen, setup: setupScreen, practice: practiceScreen, practiceDone, review: reviewListScreen,
   savedList: savedScreen, cheats: cheatsScreen, plan: planScreen, settings: settingsScreen,
   progress: progressScreen, testSetup, test: testScreen, rename: welcomeScreen, examStep, goalStep,
 };

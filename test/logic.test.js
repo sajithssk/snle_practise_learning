@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CATEGORIES, LEVELS, TESTS, sizeOf, pick, buildParts, canBuild, filterQuestions, tally, mistakes, clock, LEARNED, dayNumber, schedule, reviewGroups, streak, weakest, paceText } from '../logic.js';
+import { CATEGORIES, LEVELS, TESTS, sizeOf, pick, buildParts, canBuild, filterQuestions, tally, mistakes, clock, LEARNED, dayNumber, schedule, reviewGroups, streak, weakest, paceText, readiness, dailyQuestion } from '../logic.js';
 import { QUESTIONS } from '../questions.js';
 import { WHY_NOT } from '../whynot.js';
 
@@ -124,4 +124,20 @@ test('pace against an even split of the time', () => {
   assert.equal(paceText(hour, 50, 10, hour - 600_000), '2 minutes ahead of pace');
   assert.equal(paceText(hour, 50, 5, hour - 420_000), '1 minute behind pace');
   assert.equal(paceText(hour, 50, 0, hour), 'On pace');
+});
+
+test('readiness needs enough answers in every section, then weights them like the exam', () => {
+  const pickFrom = (cat, n) => bank.filter((q) => q.cat === cat).slice(0, n);
+  const history = {};
+  for (const q of pickFrom('adult', 20)) history[q.id] = 0;
+  for (const q of pickFrom('mch', 20)) history[q.id] = 1;
+  for (const q of pickFrom('fund', 10)) history[q.id] = 0;
+  assert.equal(readiness(bank, history, {}).score, null, 'no management answers yet');
+  for (const q of pickFrom('mgmt', 10)) history[q.id] = 0;
+  assert.equal(readiness(bank, history, {}).score, 70);
+});
+
+test("today's question is stable within a day and changes the next", () => {
+  assert.equal(dailyQuestion(QUESTIONS, 20815), dailyQuestion(QUESTIONS, 20815));
+  assert.notEqual(dailyQuestion(QUESTIONS, 20815), dailyQuestion(QUESTIONS, 20816));
 });
