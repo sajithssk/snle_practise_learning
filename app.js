@@ -7,6 +7,7 @@ import {
 import { CHEAT_SHEET } from './cheatsheet.js';
 import { WHY_NOT } from './whynot.js';
 import { enterScreen, fillBars, answered as playAnswered, countUp, confetti } from './motion.js';
+import { ask, closeDialogs } from './dialog.js';
 
 const KEY = 'snle.v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -87,6 +88,7 @@ let pending = null;
 const record = (method) => history[method]({ view, trail: [...trail] }, '');
 
 function show(next) {
+  closeDialogs();
   if (answering() && next.name !== 'test') {
     state.test.paused = true;
     save();
@@ -287,9 +289,9 @@ function setupScreen() {
   ];
 }
 
-function startPractice(questions) {
+async function startPractice(questions) {
   const unfinished = state.practice?.items.some((item) => item.choice !== null);
-  if (unfinished && !window.confirm('Start a new round? Your unfinished practice will be replaced.')) return;
+  if (unfinished && !(await ask('Start a new round?', 'Your unfinished practice will be replaced.', 'Start new round'))) return;
   state.practice = { items: shuffle(questions).map((q) => ({ id: q.id, order: shuffle([0, 1, 2, 3]), choice: null })), index: 0 };
   save();
   go('practice');
@@ -519,6 +521,28 @@ function planScreen() {
   ];
 }
 
+async function resetApp() {
+  const lost = [
+    'Your name, exam date and daily goal',
+    'Progress, scores and streak',
+    'Saved questions and notes',
+    'Unfinished practice and tests',
+    'Appearance and text size',
+  ];
+  const message = `This permanently deletes:\n${lost.map((item) => `• ${item}`).join('\n')}\nThis cannot be undone.`;
+  if (!(await ask('Reset the whole app?', message, 'Delete everything', 'danger'))) return;
+  try {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(`${KEY}.bak`);
+  } catch {
+    saveFailed = true;
+    return render();
+  }
+  Object.assign(state, load());
+  Object.assign(setup, { categories: [], level: 'all', count: 10 });
+  go('home');
+}
+
 function settingsScreen() {
   const choose = (label, key, options) => [
     h('h2', {}, label),
@@ -532,6 +556,9 @@ function settingsScreen() {
     h('h2', {}, 'More'),
     button('Study plan', () => go('plan'), 'ghost'),
     button('Change name', () => go('rename'), 'ghost'),
+    h('h2', { class: 'danger-title' }, 'Start over'),
+    button('Reset app', resetApp, 'danger'),
+    sub('Removes everything saved on this phone, as if you opened the app for the first time.'),
     foot(sub('Works without internet after the first visit.', 'fine center')),
   ];
 }
@@ -565,8 +592,8 @@ function progressScreen() {
         : h('span', { class: 'sub' }, 'Finish a practice round or a test to see it here'),
     ),
     foot(
-      button('Reset my progress', () => {
-        if (!window.confirm('Delete all your progress, scores, notes and saved questions?')) return;
+      button('Reset my progress', async () => {
+        if (!(await ask('Reset your progress?', 'This deletes all your progress, scores, notes and saved questions. It cannot be undone.', 'Delete everything'))) return;
         Object.assign(state, { history: {}, seen: {}, tests: [], test: null, practice: null, review: {}, notes: {}, saved: {}, days: {} });
         save();
         render();
@@ -707,7 +734,12 @@ function gridScreen() {
     ),
     foot(
       left > 0 && h('p', { class: 'note' }, `${left} questions have no answer. They count as wrong.`),
-      button(label, () => window.confirm(`${label}? You cannot change these answers afterwards.`) && submitPart()),
+      button(label, async () => {
+        const part = t.part;
+        if (!(await ask(`${label}?`, 'You cannot change these answers afterwards.', label))) return;
+        // Time may have run out while the popup was open.
+        if (state.test === t && t.phase === 'answer' && t.part === part) submitPart();
+      }),
     ),
   ];
 }
@@ -732,8 +764,8 @@ function submitPart() {
 }
 
 function quitButton() {
-  return button('Quit test', () => {
-    if (!window.confirm('Quit this test? Your answers in it will be lost.')) return;
+  return button('Quit test', async () => {
+    if (!(await ask('Quit this test?', 'Your answers in it will be lost.', 'Quit test'))) return;
     state.test = null;
     save();
     go('home');
