@@ -1,5 +1,5 @@
 const CACHE = 'snle-v1';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'questions.js', 'cheatsheet.js', 'manifest.webmanifest', 'icon.svg'];
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'questions.js', 'cheatsheet.js', 'whynot.js', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' })))).then(() => self.skipWaiting()));

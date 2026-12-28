@@ -5,6 +5,7 @@ import {
   LEARNED, dayKey, dayNumber, schedule, reviewGroups, streak, weakest, paceText,
 } from './logic.js';
 import { CHEAT_SHEET } from './cheatsheet.js';
+import { WHY_NOT } from './whynot.js';
 
 const KEY = 'snle.v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -291,7 +292,10 @@ function noteField(id) {
   return [h('label', { for: `note-${id}` }, 'My note'), area];
 }
 
-function options(q, order, choice, onpick) {
+// Why a wrong option is wrong; WHY_NOT follows the order of options[1..3].
+const whyNot = (q, option) => WHY_NOT[q.id]?.[option - 1];
+
+function options(q, order, choice, onpick, explain = false) {
   const revealed = !onpick && choice !== undefined;
   return order.map((original, i) => {
     const isAnswer = revealed && original === q.answer;
@@ -307,7 +311,7 @@ function options(q, order, choice, onpick) {
         onclick: onpick && (() => onpick(original)),
       },
       h('i', {}, LETTERS[i]),
-      h('span', {}, q.options[original], tag && h('span', { class: `tag ${isAnswer ? 'ok' : 'bad'}` }, tag)),
+      h('span', {}, q.options[original], tag && h('span', { class: `tag ${isAnswer ? 'ok' : 'bad'}` }, tag), explain && original !== q.answer && h('span', { class: 'sub' }, whyNot(q, original))),
     );
   });
 }
@@ -337,8 +341,15 @@ function practiceScreen() {
     bar(percent(index + 1, items.length)),
     sub(meta(q)),
     h('p', { class: 'q' }, q.q),
-    options(q, item.order, answered ? item.choice : undefined, answered ? null : answer),
-    answered && h('div', { class: 'card', 'aria-live': 'polite' }, h('b', {}, 'Why'), h('span', { class: 'sub' }, q.why)),
+    options(q, item.order, answered ? item.choice : undefined, answered ? null : answer, view.explain),
+    answered && h(
+      'div',
+      { class: 'card', 'aria-live': 'polite' },
+      h('b', {}, 'Why this is correct'),
+      h('span', { class: 'sub' }, q.why),
+      item.choice !== q.answer && !view.explain && [h('b', {}, 'Why yours is wrong'), h('span', { class: 'sub' }, whyNot(q, item.choice))],
+    ),
+    answered && button(view.explain ? 'Hide other explanations' : 'Explain all options', () => ((view.explain = !view.explain), render()), 'ghost'),
     answered && (item.choice !== q.answer || state.notes[q.id]) && noteField(q.id),
     answered ? foot(button(last ? 'See my score' : 'Next question', next)) : foot(sub('Tap an answer', 'center')),
   ];

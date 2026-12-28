@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CATEGORIES, LEVELS, TESTS, sizeOf, pick, buildParts, canBuild, filterQuestions, tally, mistakes, clock, LEARNED, dayNumber, schedule, reviewGroups, streak, weakest, paceText } from '../logic.js';
 import { QUESTIONS } from '../questions.js';
+import { WHY_NOT } from '../whynot.js';
 
 const byId = Object.fromEntries(QUESTIONS.map((q) => [q.id, q]));
 const bank = Object.keys(CATEGORIES).flatMap((cat) => Array.from({ length: 100 }, (_, i) => ({ id: `${cat}${i}`, cat, level: 'easy', answer: 0 })));
@@ -54,6 +55,14 @@ test('calculations are a practice category but not a timed test one', () => {
   assert.equal(calc.length, 55);
   assert.ok(calc.every((q) => CATEGORIES[q.cat] && /^Formula: .+\nCalculation: /.test(q.why)));
   for (const t of Object.values(TESTS)) assert.ok(!('calc' in t.quota));
+});
+
+test('every wrong option of every question has its own explanation', () => {
+  assert.deepEqual(Object.keys(WHY_NOT).sort(), QUESTIONS.map((q) => q.id).sort());
+  for (const [id, notes] of Object.entries(WHY_NOT)) {
+    assert.equal(notes.length, 3, id);
+    assert.ok(notes.every((note) => note.length > 15 && !/\boption [A-D]\b/i.test(note)), id);
+  }
 });
 
 test('unseen questions are picked before seen ones, oldest first', () => {
