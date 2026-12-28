@@ -9,6 +9,11 @@ export const CATEGORIES = {
 
 export const LEVELS = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 
+// Practice also offers calculations, which cut across the categories.
+export const PRACTICE_CATEGORIES = { ...CATEGORIES, calc: 'Calculations' };
+
+const inCategory = (q, cat) => (cat === 'calc' ? q.calc : q.cat === cat);
+
 // Categories the official blueprint counts inside a larger section.
 export const SECTION_OF = { mhc: 'adult', pharm: 'fund' };
 
@@ -40,7 +45,7 @@ export function pick(pool, count, seen, rnd = Math.random) {
 
 // An empty category list means all categories.
 export function filterQuestions(questions, categories, level) {
-  return questions.filter((q) => (!categories.length || categories.includes(q.cat)) && (level === 'all' || q.level === level));
+  return questions.filter((q) => (!categories.length || categories.some((cat) => inCategory(q, cat))) && (level === 'all' || q.level === level));
 }
 
 export function canBuild(test, questions) {
@@ -79,4 +84,60 @@ export const percent = (n, total) => (total ? Math.round((n / total) * 100) : 0)
 export function clock(ms) {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export const dayKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+// Whole days since 1970 for a 'YYYY-MM-DD' key, free of time zone and clock-change effects.
+export const dayNumber = (key = dayKey()) => Date.parse(`${key}T00:00:00Z`) / 86400000;
+
+const REVIEW_GAPS = [1, 3, 7];
+export const LEARNED = REVIEW_GAPS.length;
+
+// A wrong answer restarts the schedule; a correct one only counts once the question is due.
+export function schedule(entry, correct, today) {
+  if (!correct) return { box: 0, due: today + REVIEW_GAPS[0] };
+  if (!entry || entry.box >= LEARNED || entry.due > today) return entry;
+  const box = entry.box + 1;
+  return { box, due: today + (REVIEW_GAPS[box] ?? 0) };
+}
+
+export function reviewGroups(questions, review, today) {
+  const groups = { due: [], soon: [], later: [], learned: [] };
+  for (const q of questions) {
+    const entry = review[q.id];
+    if (!entry) continue;
+    const key = entry.box >= LEARNED ? 'learned' : entry.due <= today ? 'due' : entry.due <= today + 3 ? 'soon' : 'later';
+    groups[key].push(q);
+  }
+  return groups;
+}
+
+// Days in a row with at least one answer, ending today or yesterday.
+export function streak(days, today) {
+  const active = new Set(Object.keys(days).map(dayNumber));
+  let day = active.has(today) ? today : today - 1;
+  let count = 0;
+  while (active.has(day)) {
+    count++;
+    day--;
+  }
+  return count;
+}
+
+export function weakest(questions, history, minimum = 5) {
+  return Object.keys(CATEGORIES)
+    .map((cat) => {
+      const done = questions.filter((q) => q.cat === cat && history[q.id] !== undefined);
+      return { cat, done: done.length, score: percent(done.filter((q) => history[q.id] === q.answer).length, done.length) };
+    })
+    .filter((c) => c.done >= minimum && c.score < 100)
+    .sort((a, b) => a.score - b.score)
+    .slice(0, 2);
+}
+
+export function paceText(totalMs, count, answered, remainingMs) {
+  const minutes = Math.trunc((answered * (totalMs / count) - (totalMs - remainingMs)) / 60000);
+  if (!minutes) return 'On pace';
+  return `${Math.abs(minutes)} ${Math.abs(minutes) === 1 ? 'minute' : 'minutes'} ${minutes > 0 ? 'ahead of' : 'behind'} pace`;
 }
